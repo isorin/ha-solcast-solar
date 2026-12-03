@@ -83,6 +83,7 @@ from .enums import (
     UpdateOutcome,
     UpdateResult,
 )
+from .forecast_cache import RECENT_FORECAST_DAYS, ForecastCache, split_forecasts
 from .issues import check_unusual_azimuth
 from .log import get_logger
 from .migration import SchemaIncompatibleError, clear_cache, upgrade_cache_schema
@@ -129,6 +130,7 @@ class SitesCache:
         self._dismissal: dict[str, bool] = {}
         self._extant_sites: defaultdict[str, list[dict[str, Any]]] = defaultdict(list[dict[str, Any]])
         self._extant_usage: defaultdict[str, dict[str, Any]] = defaultdict(dict[str, Any])
+        self._forecast_cache = ForecastCache()
         self._rekey: dict[str, Any] = {}
         self._site_latitude: defaultdict[str, dict[str, bool | float | int | None]] = defaultdict(dict[str, bool | float | int | None])
         self._site_transfers: dict[str, str] = {}
@@ -210,9 +212,11 @@ class SitesCache:
             args (tuple): Not used.
         """
         _LOGGER.debug("Action to delete old solcast json files")
-        for filename in [self.api.filename, self.api.filename_undampened, self.api.filename_actuals, self.api.filename_actuals_dampened]:
-            await clear_cache(filename)
-        self.api.loaded_data = False
+        async with self.api.serialise_lock:
+            for filename in (self.api.filename, self.api.filename_undampened, self.api.filename_actuals, self.api.filename_actuals_dampened):
+                await clear_cache(filename)
+            await self.api.hass.async_add_executor_job(self._forecast_cache.clear_history, self.api.filename)
+            self.api.loaded_data = False
         await self.load_saved_data()
 
     async def get_sites_and_usage(self, prior_crash: bool = False, use_cache: bool = True) -> tuple[int, str, str]:  # noqa: C901
@@ -435,7 +439,7 @@ class SitesCache:
 
                     if Path(filename).is_file():
                         file = filename
-                        async with aiofiles.open(filename) as data_file:
+                        async with self.api.serialise_lock, aiofiles.open(filename) as data_file:
                             json_data: dict[str, Any] = json.loads(await data_file.read(), cls=JSONDecoder)
                             if not isinstance(json_data, dict):
                                 _LOGGER.error("The %s cache appears corrupt", filename)
@@ -460,6 +464,8 @@ class SitesCache:
                                     site_data[FORECASTS] = [
                                         f for f in site_data[FORECASTS] if not (PERIOD_START in f and not isinstance(f[PERIOD_START], dt))
                                     ]
+                            if filename == self.api.filename:
+                                await self.api.hass.async_add_executor_job(self._forecast_cache.load_history, filename, json_data)
                             data = json_data
                             if set_loaded:
                                 self.api.loaded_data = True
@@ -470,32 +476,32 @@ class SitesCache:
                                 self.api.filename_actuals_dampened: "Dampened estimated actual",
                             }
                             _LOGGER.debug("%s data loaded", log_file.get(filename, "Unknown"))
-                            if json_version != JSON_VERSION:
-                                _LOGGER.info(
-                                    "Upgrading %s cache version from v%d to v%d",
-                                    filename.lower(),
+                        if json_version != JSON_VERSION:
+                            _LOGGER.info(
+                                "Upgrading %s cache version from v%d to v%d",
+                                filename.lower(),
+                                json_version,
+                                JSON_VERSION,
+                            )
+                            current_version = json_version
+
+                            first_site_id = self.api.sites[0][RESOURCE_ID] if len(self.api.sites) > 0 else None
+                            try:
+                                json_version = upgrade_cache_schema(
+                                    data,
                                     json_version,
-                                    JSON_VERSION,
+                                    first_site_id,
+                                    self.api.options.auto_update != AutoUpdate.NONE,
                                 )
-                                current_version = json_version
+                            except SchemaIncompatibleError:
+                                self.api.status = SolcastApiStatus.DATA_INCOMPATIBLE
+                                _LOGGER.critical("The %s appears incompatible, so cannot upgrade it", filename)
+                                await raise_and_record(
+                                    self.api.hass, self.api.entry, ConfigEntryError, EXCEPTION_INIT_INCOMPATIBLE, {"file": file}
+                                )
 
-                                first_site_id = self.api.sites[0][RESOURCE_ID] if len(self.api.sites) > 0 else None
-                                try:
-                                    json_version = upgrade_cache_schema(
-                                        data,
-                                        json_version,
-                                        first_site_id,
-                                        self.api.options.auto_update != AutoUpdate.NONE,
-                                    )
-                                except SchemaIncompatibleError:
-                                    self.api.status = SolcastApiStatus.DATA_INCOMPATIBLE
-                                    _LOGGER.critical("The %s appears incompatible, so cannot upgrade it", filename)
-                                    await raise_and_record(
-                                        self.api.hass, self.api.entry, ConfigEntryError, EXCEPTION_INIT_INCOMPATIBLE, {"file": file}
-                                    )
-
-                                if json_version > current_version:
-                                    await self.serialise_data(data, filename)
+                            if json_version > current_version:
+                                await self.serialise_data(data, filename)
                         if self.api.status == SolcastApiStatus.UNKNOWN:
                             self.api.status = SolcastApiStatus.OK
                         return data
@@ -579,7 +585,8 @@ class SitesCache:
                     if not self._site_transfers:
                         return
 
-                    await self._backup_json_caches()
+                    async with self.api.serialise_lock:
+                        await self._backup_json_caches()
 
                     changed = False
                     for data in [self.api.data, self.api.data_undampened, self.api.data_actuals, self.api.data_actuals_dampened]:
@@ -679,8 +686,8 @@ class SitesCache:
                         self.api.filename_actuals_dampened: self.api.data_actuals_dampened,
                     }.items():
                         await self.serialise_data(data, filename)
-        except json.decoder.JSONDecodeError:
-            _LOGGER.error("The cached data in %s is corrupt in load_saved_data()", file)
+        except json.decoder.JSONDecodeError as error:
+            _LOGGER.error("The cached data in %s is corrupt in load_saved_data(): %s", file, error)
             self.api.status = SolcastApiStatus.DATA_CORRUPT
             await raise_and_record(self.api.hass, self.api.entry, ConfigEntryNotReady, EXCEPTION_INIT_CORRUPT, {"file": file})
         return True
@@ -733,25 +740,28 @@ class SitesCache:
         Returns:
             bool: Success or failure.
         """
-        if self.api.loaded_data and data[LAST_UPDATED] != dt.fromtimestamp(0, UTC):
+        async with self.api.serialise_lock:
+            if not self.api.loaded_data or data[LAST_UPDATED] == dt.fromtimestamp(0, UTC):
+                _LOGGER.warning("Not serialising empty data for %s", filename)
+                return False
             data[INTEGRATION_VERSION] = self.api.integration_version
-            payload = json.dumps(data, ensure_ascii=False, cls=DateTimeEncoder)
-            async with self.api.serialise_lock, aiofiles.open(filename, "w") as file:
-                await file.write(payload)
-            log_file = {
-                self.api.filename: "dampened",
-                self.api.filename_undampened: "undampened",
-                self.api.filename_actuals: "estimated actual",
-                self.api.filename_actuals_dampened: "dampened estimated actual",
-                self.api.filename_generation: "generation",
-            }
-            _LOGGER.debug(
-                "Saved %s cache",
-                log_file.get(filename, UNKNOWN),
-            )
-            return True
-        _LOGGER.warning("Not serialising empty data for %s", filename)
-        return False
+            if filename == self.api.filename:
+                cutoff = self.api.dt_helper.day_start_utc(future=-RECENT_FORECAST_DAYS)
+                recent, history = split_forecasts(data, cutoff)
+                await self.api.hass.async_add_executor_job(self._forecast_cache.save, filename, recent, history)
+            else:
+                payload = json.dumps(data, ensure_ascii=False, cls=DateTimeEncoder)
+                async with aiofiles.open(filename, "w") as file:
+                    await file.write(payload)
+        log_file = {
+            self.api.filename: "dampened",
+            self.api.filename_undampened: "undampened",
+            self.api.filename_actuals: "estimated actual",
+            self.api.filename_actuals_dampened: "dampened estimated actual",
+            self.api.filename_generation: "generation",
+        }
+        _LOGGER.debug("Saved %s cache", log_file.get(filename, UNKNOWN))
+        return True
 
     async def serialise_usage(self, api_key: str, reset: bool = False) -> None:
         """Serialise the usage cache file.
