@@ -50,6 +50,7 @@ from .const import (
     BRK_SITE,
     BRK_SITE_DETAILED,
     CONFIG_DAMP,
+    CONFIG_DISCRETE_NAME,
     CONFIG_VERSION,
     CUSTOM_HOURS,
     DEFAULT_SOLCAST_HTTPS_URL,
@@ -429,10 +430,15 @@ class SolcastSolarFlowHandler(ConfigFlow, domain=DOMAIN):
                         title=TITLE, data={}, options=options | {f"damp{factor:02d}": 1.0 for factor in range(24)}
                     )
 
-        solcast_json_exists = Path(f"{self.hass.config.config_dir}/solcast.json").is_file()
+        config_path = Path(self.hass.config.config_dir)
+        forecast_cache_exists = any(
+            (directory / filename).is_file()
+            for directory in (config_path, config_path / CONFIG_DISCRETE_NAME)
+            for filename in ("solcast.sqlite3", "solcast.json")
+        )
         _LOGGER.debug(
-            "File solcast.json %s",
-            "exists, defaulting to auto-update off" if solcast_json_exists else "does not exist, defaulting to auto-update on",
+            "Forecast cache %s",
+            "exists, defaulting to auto-update off" if forecast_cache_exists else "does not exist, defaulting to auto-update on",
         )
 
         return self.async_show_form(
@@ -447,7 +453,7 @@ class SolcastSolarFlowHandler(ConfigFlow, domain=DOMAIN):
                             )
                         ),
                         Required(API_LIMIT, default="10"): str,
-                        Required(AUTO_UPDATE, default=str(int(not solcast_json_exists))): SelectSelector(
+                        Required(AUTO_UPDATE, default=str(int(not forecast_cache_exists))): SelectSelector(
                             SelectSelectorConfig(options=AUTO_UPDATE_OPTIONS, mode=SelectSelectorMode.DROPDOWN, translation_key=AUTO_UPDATE)
                         ),
                     }

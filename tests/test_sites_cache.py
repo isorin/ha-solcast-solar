@@ -58,11 +58,11 @@ def _make_sites_cache(tmp_path: Path, fail_copy: bool = False) -> SitesCache:
 @pytest.mark.parametrize(
     ("payload", "failure", "expected_message", "open_calls"),
     [
-        pytest.param(object(), None, "Unable to encode dampened cache", 0, id="encoding"),
+        pytest.param(object(), None, "Unable to encode undampened cache", 0, id="encoding"),
         pytest.param(
             None,
             OSError("simulated write failure"),
-            "Unable to write dampened cache",
+            "Unable to write undampened cache",
             1,
             id="writing",
         ),
@@ -78,12 +78,12 @@ async def test_serialise_data_failure(
 ) -> None:
     """Failed encoding or opening a cache must preserve the previous file."""
     sites_cache = _make_sites_cache(tmp_path)
-    filename = tmp_path / "solcast.json"
+    filename = tmp_path / "solcast-undampened.json"
     previous_data = b'{"previous": true}'
     filename.write_bytes(previous_data)
     sites_cache.api.loaded_data = True
     sites_cache.api.integration_version = "test"
-    sites_cache.api.filename = str(filename)
+    sites_cache.api.filename = str(tmp_path / "solcast.json")
     sites_cache.api.filename_undampened = str(tmp_path / "solcast-undampened.json")
     sites_cache.api.filename_actuals = str(tmp_path / "solcast-actuals.json")
     sites_cache.api.filename_actuals_dampened = str(tmp_path / "solcast-actuals-dampened.json")
@@ -204,7 +204,7 @@ async def test_backup_caches_prunes_old_creates_current(tmp_path: Path) -> None:
     legacy_backup = tmp_path / f"solcast-{today}-auto_backup.json"
     legacy_backup.write_text("{}", encoding="utf-8")
 
-    await sites_cache._backup_json_caches()
+    await sites_cache._backup_caches()
 
     assert not old_backup.exists()
     assert not legacy_backup.exists()
@@ -220,7 +220,7 @@ async def test_backup_caches_handles_errors(tmp_path: Path, caplog: pytest.LogCa
     cache_file = tmp_path / "solcast.json"
     cache_file.write_text("{}", encoding="utf-8")
 
-    await sites_cache._backup_json_caches()
+    await sites_cache._backup_caches()
 
     assert "Could not create backup" in caplog.text
 

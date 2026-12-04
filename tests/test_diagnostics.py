@@ -383,6 +383,7 @@ async def test_diagnostic_api_and_cache_issues(
             solcast.api_used[key] = solcast.api_limit
         solcast.data["failure"][LAST_24H] = 3
         solcast.filename = "/nonexistent/path/forecast.json"
+        await hass.async_add_executor_job(solcast.sites_cache.forecast_database.clear)
 
         result = await hass.services.async_call(DOMAIN, SERVICE_DIAGNOSTIC, {}, blocking=True, return_response=True)
         data = result["data"]  # pyright: ignore[reportOptionalSubscript, reportIndexIssue, reportArgumentType, reportCallIssue]

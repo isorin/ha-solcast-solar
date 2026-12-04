@@ -602,7 +602,7 @@ class Fetcher:
 
             new_data: list[dict[str, Any]] = []
 
-            # Fetch past data. (Run once, for a new install or if the solcast.json file is deleted. This will use up api call quota.)
+            # Fetch past data for a new install or after clearing the forecast cache. This uses API quota.
 
             if do_past_hours > 0:
                 act_response: dict[str, Any] | None

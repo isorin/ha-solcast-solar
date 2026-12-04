@@ -66,6 +66,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
 
 from . import (
+    read_cache,
     DEFAULT_INPUT1,
     DEFAULT_INPUT2,
     MOCK_ALTER_HISTORY,
@@ -141,7 +142,7 @@ async def test_site_transfer_migrates_history_and_backs_up(
         dampening_file.write_text(json.dumps({old_site_id: [0.9] * 24}), encoding="utf-8")
 
         cache_files = [
-            Path(f"{config_dir}/solcast.json"),
+            Path(f"{config_dir}/solcast.sqlite3"),
             Path(f"{config_dir}/solcast-undampened.json"),
             Path(f"{config_dir}/solcast-actuals.json"),
             Path(f"{config_dir}/solcast-actuals-dampened.json"),
@@ -150,7 +151,7 @@ async def test_site_transfer_migrates_history_and_backs_up(
 
         old_history_counts: dict[str, int] = {}
         for cache_file in cache_files:
-            payload = json.loads(cache_file.read_text(encoding="utf-8"))
+            payload = read_cache(cache_file)
             old_history_counts[cache_file.name] = len(payload[SITE_INFO][old_site_id][FORECASTS])
 
         caplog.clear()
@@ -164,7 +165,7 @@ async def test_site_transfer_migrates_history_and_backs_up(
 
         backup_day = dt_util.utcnow().strftime("%y%m%d")
         for cache_file in cache_files:
-            payload = json.loads(cache_file.read_text(encoding="utf-8"))
+            payload = read_cache(cache_file)
             assert old_site_id not in payload[SITE_INFO]
             assert new_site_id in payload[SITE_INFO]
             assert len(payload[SITE_INFO][new_site_id][FORECASTS]) >= old_history_counts[cache_file.name]

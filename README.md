@@ -103,7 +103,9 @@ For each 30-minute interval in the forecast period, Solcast provides three gener
 
 Detailed forecast values are available in sensor attributes, including both 30-minute intervals and calculated hourly intervals. Separate attributes provide summed totals and per-site breakdowns. (This integration usually references a Solcast site by its site resource ID, available from https://toolkit.solcast.com.au/.)
 
-The Energy dashboard in Home Assistant is populated with historical data that is provided by the integration, with data retained for up to two years. (Forecast history is not stored as Home Assistant statistics, rather is stored in a `json` cache file maintained by the integration.) History displayed can be past forecasts, or "estimated actual" data, selectable as a configuration option.
+The Energy dashboard in Home Assistant uses historical data provided by the integration, with two years of retention by default. It can display past forecasts or estimated actuals, depending on the integration options.
+
+Dampened forecasts are stored in `solcast.sqlite3` in the Solcast configuration directory. On first load, the integration imports any existing `solcast.json` into SQLite and leaves the original available for recovery. Forecast refreshes update only changed rows, and `history_max_days` controls which old rows are pruned.
 
 Forecast values can be adjusted in two ways only:
 

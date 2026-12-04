@@ -1017,7 +1017,7 @@ def build_health_check_report(hass: HomeAssistant, coordinator: SolcastUpdateCoo
 
     cache_files: dict[str, bool] = {}
     for label, filepath in (
-        ("forecast", solcast.filename),
+        ("forecast", solcast.sites_cache.forecast_database.path),
         ("undampened", solcast.filename_undampened),
         ("actuals", solcast.filename_actuals),
         ("actuals_dampened", solcast.filename_actuals_dampened),
@@ -1028,7 +1028,8 @@ def build_health_check_report(hass: HomeAssistant, coordinator: SolcastUpdateCoo
     ):
         cache_files[label] = Path(filepath).exists()
 
-    if not cache_files.get("forecast", False):
+    cache_files["forecast"] |= Path(solcast.filename).is_file()
+    if not cache_files["forecast"]:
         issues.append("Forecast cache file missing")
 
     opts = solcast.options

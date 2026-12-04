@@ -3,7 +3,6 @@
 import asyncio
 import copy
 from datetime import timedelta
-import json
 import logging
 from pathlib import Path
 import re
@@ -51,6 +50,8 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 
 from . import (
+    read_cache,
+    write_cache,
     DEFAULT_INPUT1,
     MOCK_OVER_LIMIT,
     ZONE_RAW,
@@ -93,13 +94,13 @@ async def test_missing_data_fixable(
         config_dir = f"{hass.config.config_dir}/{CONFIG_DISCRETE_NAME}" if CONFIG_FOLDER_DISCRETE else hass.config.config_dir
 
         def remove_future_forecasts():
-            for file_name in [f"{config_dir}/solcast.json", f"{config_dir}/solcast-undampened.json"]:
+            for file_name in [f"{config_dir}/solcast.sqlite3", f"{config_dir}/solcast-undampened.json"]:
                 data_file = Path(file_name)
-                data = json.loads(data_file.read_text(encoding="utf-8"))
+                data = read_cache(data_file)
                 # Remove future forecasts from "now" plus six days
                 for site in data[SITE_INFO].values():
                     site[FORECASTS] = [f for f in site[FORECASTS] if f[PERIOD_START] < (dt_util.utcnow() + timedelta(days=4)).isoformat()]
-                data_file.write_text(json.dumps(data), encoding="utf-8")
+                write_cache(data_file, data)
                 _LOGGER.critical("%s: %s", data_file, len(data[SITE_INFO]["1111-1111-1111-1111"][FORECASTS]))
 
         remove_future_forecasts()
@@ -159,15 +160,15 @@ async def test_missing_data_unfixable(
         config_dir = f"{hass.config.config_dir}/{CONFIG_DISCRETE_NAME}" if CONFIG_FOLDER_DISCRETE else hass.config.config_dir
 
         def mark_unfixable_missing_data() -> None:
-            for file_name in [f"{config_dir}/solcast.json", f"{config_dir}/solcast-undampened.json"]:
+            for file_name in [f"{config_dir}/solcast.sqlite3", f"{config_dir}/solcast-undampened.json"]:
                 data_file = Path(file_name)
-                data = json.loads(data_file.read_text(encoding="utf-8"))
+                data = read_cache(data_file)
                 # Remove future forecasts to trigger missing-data detection.
                 for site in data[SITE_INFO].values():
                     site[FORECASTS] = [f for f in site[FORECASTS] if f[PERIOD_START] < (dt_util.utcnow() + timedelta(days=4)).isoformat()]
                 # Simulate recent historical failures so the issue is not auto-fixable.
                 data[FAILURE][LAST_14D] = [1, *[0] * 13]
-                data_file.write_text(json.dumps(data), encoding="utf-8")
+                write_cache(data_file, data)
 
         mark_unfixable_missing_data()
         await reload_integration(hass, entry)

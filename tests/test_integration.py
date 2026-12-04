@@ -129,6 +129,8 @@ from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.util import dt as dt_util
 
 from . import (
+    read_cache,
+    write_cache,
     BAD_INPUT,
     DEFAULT_INPUT1,
     DEFAULT_INPUT2,
@@ -611,8 +613,9 @@ async def test_schema_upgrade_caller(
     entry: ConfigEntry = await async_init_integration(hass, options)
     try:
         data_file = Path(f"{config_dir}/solcast.json")
+        database_file = data_file.with_suffix(".sqlite3")
         undampened_file = Path(f"{config_dir}/solcast-undampened.json")
-        original_data = json.loads(data_file.read_text(encoding="utf-8"))
+        original_data = read_cache(database_file)
 
         # Successful upgrade from v4 (exercises solcastapi.py caller + migrate_undampened_history).
         with contextlib.suppress(FileNotFoundError):
@@ -621,11 +624,12 @@ async def test_schema_upgrade_caller(
         data["version"] = 4
         data.pop(LAST_ATTEMPT)
         data.pop(AUTO_UPDATED)
+        database_file.unlink()
         data_file.write_text(json.dumps(data), encoding="utf-8")
         await _reload(hass, entry)
         assert "version from v4 to v10" in caplog.text
         assert "Migrating un-dampened history" in caplog.text
-        upgraded = json.loads(data_file.read_text(encoding="utf-8"))
+        upgraded = read_cache(database_file)
         assert upgraded["version"] == 10
         caplog.clear()
 
@@ -638,6 +642,7 @@ async def test_schema_upgrade_caller(
         data.pop(LAST_ATTEMPT)
         data.pop(AUTO_UPDATED)
         data["some_stuff"] = {"fraggle": "rock"}
+        database_file.unlink()
         data_file.write_text(json.dumps(data), encoding="utf-8")
         _coordinator, solcast = await _reload(hass, entry)
         assert "CRITICAL" in caplog.text
@@ -837,7 +842,7 @@ async def test_remaining_actions(
 
         # Test logs for cache load
         assert "Sites cache exists" in caplog.text
-        assert f"Data cache {config_dir}/solcast.json exists, file type is <class 'dict'>" in caplog.text
+        assert f"Data cache {config_dir}/solcast.sqlite3 exists, file type is <class 'dict'>" in caplog.text
         assert f"Data cache {config_dir}/solcast-undampened.json exists, file type is <class 'dict'>" in caplog.text
         occurs_in_log("Renaming", 2)
         occurs_in_log("Removing orphaned", 2)
@@ -1648,28 +1653,28 @@ async def test_scenarios(
         caplog.clear()
 
         # Test start with stale data
-        data_file = Path(f"{config_dir}/solcast.json")
+        data_file = Path(f"{config_dir}/solcast.sqlite3")
         data_file_undampened = Path(f"{config_dir}/solcast-undampened.json")
-        original_data = json.loads(data_file.read_text(encoding="utf-8"))
+        original_data = read_cache(data_file)
 
         def alter_in_memory_as_stale():
             extant_data = copy.deepcopy(solcast.data_forecasts)  # pyright: ignore[reportOptionalMemberAccess]
             solcast.data_forecasts = [f for f in extant_data if f[PERIOD_START] >= dt.now(datetime.UTC).replace(second=0, microsecond=0)]  # pyright: ignore[reportOptionalMemberAccess]
 
         def alter_last_updated_as_stale():
-            data = json.loads(data_file.read_text(encoding="utf-8"))
+            data = read_cache(data_file)
             data[LAST_UPDATED] = (dt.now(datetime.UTC) - timedelta(days=5)).isoformat()
             data[LAST_ATTEMPT] = data[LAST_UPDATED]
             data[AUTO_UPDATED] = 10
             # Remove forecasts today up to "now"
             for site in data[SITE_INFO].values():
                 site[FORECASTS] = [f for f in site[FORECASTS] if f[PERIOD_START] > dt.now(datetime.UTC).isoformat()]
-            data_file.write_text(json.dumps(data), encoding="utf-8")
+            write_cache(data_file, data)
             session_reset_usage()
 
         def alter_last_updated_as_very_stale():
             for d_file in [data_file, data_file_undampened]:
-                data = json.loads(d_file.read_text(encoding="utf-8"))
+                data = read_cache(d_file)
                 data[LAST_UPDATED] = (dt.now(datetime.UTC) - timedelta(days=DEFAULT_FORECAST_DAYS + 1)).isoformat()
                 data[LAST_ATTEMPT] = data[LAST_UPDATED]
                 data[AUTO_UPDATED] = 10
@@ -1684,18 +1689,18 @@ async def test_scenarios(
                         }
                         for f in site[FORECASTS]
                     ]
-                d_file.write_text(json.dumps(data), encoding="utf-8")
+                write_cache(d_file, data)
             session_reset_usage()
 
         def alter_last_updated_as_fresh(last_update: str):
-            data = json.loads(data_file.read_text(encoding="utf-8"))
+            data = read_cache(data_file)
             data[LAST_UPDATED] = last_update
             data[LAST_ATTEMPT] = data[LAST_UPDATED]
             data[AUTO_UPDATED] = 10
-            data_file.write_text(json.dumps(data), encoding="utf-8")
+            write_cache(data_file, data)
 
         def restore_data():
-            data_file.write_text(json.dumps(original_data), encoding="utf-8")
+            write_cache(data_file, original_data)
 
         # Test missing data at beginning of forecast data set
         _LOGGER.debug("Testing remaining and moment with missing prior data")
@@ -1912,19 +1917,25 @@ async def test_scenarios(
         usage_file = Path(f"{config_dir}/solcast-usage.json")
         usage = json.loads(usage_file.read_text(encoding="utf-8"))
 
+        legacy_file = data_file.with_suffix(".json")
+
+        def write_legacy(payload: str) -> None:
+            data_file.unlink(missing_ok=True)
+            legacy_file.write_text(payload, encoding="utf-8")
+
         def _really_corrupt_data():
-            data_file.write_text(corrupt, encoding="utf-8")
+            write_legacy(corrupt)
 
         def _really_corrupt_data_2():
-            data_file.write_text(json.dumps([corrupt]), encoding="utf-8")
+            write_legacy(json.dumps([corrupt]))
 
         def _corrupt_data():
-            data = json.loads(data_file.read_text(encoding="utf-8"))
+            data = read_cache(data_file)
             data[SITE_INFO]["3333-3333-3333-3333"][FORECASTS] = [{"bob": 0}]
-            data_file.write_text(json.dumps(data), encoding="utf-8")
+            write_legacy(json.dumps(data))
 
         def _corrupt_with_zero_length():
-            data_file.write_text("", encoding="utf-8")
+            write_legacy("")
 
         # Corrupt sites.json
         _LOGGER.debug("Testing corruption: sites.json")
@@ -1961,7 +1972,7 @@ async def test_scenarios(
         _LOGGER.debug("Testing zero-length corruption: solcast.json")
         _corrupt_with_zero_length()
         await _reload(hass, entry)
-        assert re.search(rf"CRITICAL.+Removing zero-length file.+{data_file}", caplog.text) is not None, (
+        assert re.search(rf"CRITICAL.+Removing zero-length file.+{legacy_file}", caplog.text) is not None, (
             "Expected CRITICAL log for zero-length file removal"
         )
         issue = issue_registry.async_get_issue(DOMAIN, ISSUE_CORRUPT_FILE)
@@ -1972,12 +1983,12 @@ async def test_scenarios(
 
         # Corrupt solcast.json with a non-convertible ISO datetime string (e.g. year out of Python range)
         _LOGGER.debug("Testing non-convertible period_start: solcast.json")
-        nc_data = json.loads(data_file.read_text(encoding="utf-8"))
+        nc_data = copy.deepcopy(original_data)
         first_site = next(iter(nc_data[SITE_INFO]))
         nc_data[SITE_INFO][first_site][FORECASTS].insert(
             0, {PERIOD_START: "18409-09-29T02:00:00+00:00", ESTIMATE: 0.0, ESTIMATE10: 0.0, ESTIMATE90: 0.0}
         )
-        data_file.write_text(json.dumps(nc_data), encoding="utf-8")
+        write_legacy(json.dumps(nc_data))
         await _reload(hass, entry)
         assert "Dropping 1 entry(s) with non-datetime period_start" in caplog.text
         assert entry.state is ConfigEntryState.LOADED, "Integration presumed dead after setup"

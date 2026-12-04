@@ -276,13 +276,13 @@ async def test_integration_runtime_and_dampening_flow(
         assert "Usage cache is fresh, so not resetting" in caplog.text
 
         if options == DEFAULT_INPUT2:
-            Path(f"{config_dir}/solcast.json").unlink()
+            Path(f"{config_dir}/solcast.sqlite3").unlink()
             Path(f"{config_dir}/solcast-undampened.json").unlink()
             await hass.services.async_call(DOMAIN, SERVICE_CLEAR_DATA, {}, blocking=True)
             await hass.async_block_till_done()
             assert "There is no solcast-undampened.json to delete" in caplog.text
             assert "There is no solcast.json to delete" in caplog.text
-            assert "There is no solcast.json to load" in caplog.text
+            assert "There is no saved Solcast forecast cache" in caplog.text
             assert "Polling API for site 1111-1111-1111-1111" in caplog.text
             assert "Polling API for site 2222-2222-2222-2222" in caplog.text
             assert "Polling API for site 3333-3333-3333-3333" in caplog.text

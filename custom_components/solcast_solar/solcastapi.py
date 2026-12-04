@@ -434,7 +434,8 @@ class SolcastApi:  # pylint: disable=too-many-public-methods
 
         source_path = Path(self.config_dir) / ".." if CONFIG_FOLDER_DISCRETE else Path(self.config_dir) / "solcast_solar"
         if source_path.exists():
-            for file in source_path.glob("solcast*.json"):
+            forecast_db = self.sites_cache.forecast_database.path.name
+            for file in (*source_path.glob("solcast*.json"), *source_path.glob(f"{forecast_db}*")):
                 target_path = Path(self.config_dir) / file.name
                 _LOGGER.info("Migrating config directory file %s to %s", file.resolve(), target_path)
                 file.replace(target_path)

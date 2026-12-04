@@ -50,6 +50,7 @@ from custom_components.solcast_solar.const import (
 )
 from custom_components.solcast_solar.coordinator import SolcastUpdateCoordinator
 from custom_components.solcast_solar.dates import DateTimeEncoder, JSONDecoder
+from custom_components.solcast_solar.forecast_db import ForecastDatabase
 from custom_components.solcast_solar.solcastapi import SolcastApi
 from freezegun import freeze_time
 from freezegun.api import FrozenDateTimeFactory
@@ -240,6 +241,24 @@ def get_config_dir(config_dir: str | Path, create: bool = False) -> Path:
     if create and CONFIG_FOLDER_DISCRETE:
         solcast_config_dir.mkdir(parents=True, exist_ok=True)
     return solcast_config_dir
+
+
+def read_cache(path: Path) -> dict[str, Any]:
+    """Read a test cache in the JSON-compatible format used by fixtures."""
+    if path.suffix == ".sqlite3":
+        data = ForecastDatabase(path).load()
+        assert data is not None
+        return json.loads(json.dumps(data, cls=DateTimeEncoder))
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_cache(path: Path, data: dict[str, Any]) -> None:
+    """Write edited fixture data using the matching cache format."""
+    payload = json.dumps(data)
+    if path.suffix == ".sqlite3":
+        ForecastDatabase(path).save(json.loads(payload, cls=JSONDecoder))
+    else:
+        path.write_text(payload, encoding="utf-8")
 
 
 def get_advanced_options_file(config_dir: str | Path, create: bool = False) -> Path:
@@ -1038,7 +1057,7 @@ async def async_cleanup_integration_caches(hass: HomeAssistant, **kwargs: Any) -
     config_dir = get_config_dir(hass.config.config_dir)
 
     def list_files() -> list[str]:
-        return [str(cache) for cache in Path(config_dir).glob("solcast*.json")]
+        return [str(cache) for pattern in ("solcast*.json", "solcast.sqlite3*") for cache in Path(config_dir).glob(pattern)]
 
     try:
         caches = await hass.async_add_executor_job(list_files)
@@ -1076,7 +1095,7 @@ async def async_cleanup_integration_tests(hass: HomeAssistant, **kwargs: Any) ->
     config_dir = get_config_dir(hass.config.config_dir)
 
     def list_files() -> list[str]:
-        return [str(cache) for cache in Path(config_dir).glob("solcast*.json")]
+        return [str(cache) for pattern in ("solcast*.json", "solcast.sqlite3*") for cache in Path(config_dir).glob(pattern)]
 
     try:
         leave_dir = False
